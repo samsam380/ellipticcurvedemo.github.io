@@ -1,0 +1,849 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>ECDSA / secp256k1 Point Ops (Doubling, Addition, Multiplication)</title>
+  <style>
+    :root{
+      --bg:#0D3643; --surface:#123F4F; --text:#E6F1F3;
+      --muted:#9FB7BF; --accent:#F2A65A; --accent2:#8ff0a4; --danger:#ff6b6b;
+      --panel:#0f3240;
+    }
+    body{
+      margin:0; background:var(--bg); color:var(--text);
+      font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif;
+      min-height:100vh; display:flex; justify-content:center; padding:28px 12px; box-sizing:border-box;
+    }
+    .app{ width:min(1050px, 100%); background:var(--surface); border-radius:18px; padding:18px; box-shadow:0 20px 50px rgba(0,0,0,.35); }
+    h1{ margin:0 0 6px; font-size:18px; text-align:center; }
+    .sub{ text-align:center; margin:0 0 16px; color:var(--muted); font-size:12px; line-height:1.35; }
+    .grid{ display:grid; grid-template-columns: 1.2fr 1fr; gap:14px; }
+    @media (max-width: 900px){ .grid{ grid-template-columns: 1fr; } }
+
+    .card{ background:rgba(255,255,255,.06); border:1px solid rgba(255,255,255,.10);
+      border-radius:14px; padding:12px; }
+    .card h2{ margin:0 0 10px; font-size:14px; color:var(--muted); }
+
+    label{ display:block; font-size:12px; color:var(--muted); margin:10px 0 6px; }
+    input, select, textarea, button{
+      font: 12px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+    }
+    input, select, textarea{
+      width:100%; box-sizing:border-box;
+      background:var(--panel); color:var(--text);
+      border:1px solid rgba(255,255,255,.10); border-radius:10px; padding:10px;
+      outline:none;
+    }
+    textarea{ min-height: 120px; resize: vertical; }
+    .row{ display:flex; gap:10px; }
+    .row > *{ flex:1; }
+
+    .btnRow{ display:flex; gap:10px; flex-wrap:wrap; margin-top:10px; }
+    button{
+      border:none; border-radius:10px; padding:10px 12px;
+      background:rgba(255,255,255,.10); color:var(--text);
+      cursor:pointer;
+    }
+    button:hover{ background:rgba(255,255,255,.14); }
+    button.primary{ background:rgba(242,166,90,.9); color:#142a33; }
+    button.primary:hover{ background:#ffb703; }
+    button.danger{ background:rgba(255,107,107,.25); }
+    button.danger:hover{ background:rgba(255,107,107,.35); }
+    button:disabled{ opacity:.55; cursor:not-allowed; }
+
+    .status{ font-size:12px; color:var(--muted); white-space:pre-wrap; }
+    .status.ok{ color:var(--accent2); }
+    .status.err{ color:var(--danger); }
+
+    .monoOut{
+      margin-top:10px;
+      background:rgba(0,0,0,.15);
+      border:1px solid rgba(255,255,255,.10);
+      border-radius:12px; padding:10px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+      font-size:12px; white-space:pre-wrap; word-break:break-word;
+      max-height: 320px; overflow:auto;
+    }
+    .hint{ font-size:12px; color:var(--muted); line-height:1.35; margin-top:8px; }
+    .pill{
+      display:inline-block; padding:3px 8px; border-radius:999px;
+      border:1px solid rgba(255,255,255,.14); background:rgba(255,255,255,.08);
+      font-size:11px; color:var(--muted);
+    }
+
+    canvas{
+      width:100%; height:340px; background:rgba(0,0,0,.18);
+      border-radius:14px; border:1px solid rgba(255,255,255,.10);
+      display:block;
+    }
+    .small{ font-size:11px; color:var(--muted); }
+    .hr{ height:1px; background:rgba(255,255,255,.10); margin:12px 0; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <h1>Elliptic Curve Ops Playground (Teaching ECDSA / Bitcoin)</h1>
+    <p class="sub">
+      Do <span class="pill">Point Doubling</span>, <span class="pill">Point Addition</span>, and <span class="pill">Scalar Multiplication</span>
+      and see exactly how <span class="pill">slope</span> and <span class="pill">y</span> are computed (finite field mod p).
+      <br/>Toy mode uses a small prime so it’s easy to see; Real mode uses Bitcoin’s <span class="pill">secp256k1</span>.
+    </p>
+
+    <div class="grid">
+      <!-- LEFT: Controls + Log -->
+      <div class="card">
+        <h2>Controls</h2>
+
+        <div class="row">
+          <div>
+            <label>Mode</label>
+            <select id="mode">
+              <option value="toy">Toy: y² = x³ + 7 (mod p)</option>
+              <option value="real">Real: secp256k1 (Bitcoin)</option>
+            </select>
+          </div>
+          <div>
+            <label>Output format</label>
+            <select id="fmt">
+              <option value="dec">Decimal (toy-friendly)</option>
+              <option value="hex">Hex (Bitcoin-friendly)</option>
+            </select>
+          </div>
+        </div>
+
+        <div id="toyParams">
+          <div class="row">
+            <div>
+              <label>Toy prime p</label>
+              <input id="toyP" value="223" />
+            </div>
+            <div>
+              <label>Curve</label>
+              <input value="y^2 = x^3 + 7 (mod p)" disabled />
+            </div>
+          </div>
+          <div class="hint">
+            In toy mode we can brute-force “sqrt mod p” to get y from x.
+          </div>
+        </div>
+
+        <div class="row">
+          <div>
+            <label>Set P from x (enter x, we find y)</label>
+            <input id="xIn" placeholder="Toy: 47  |  Real: 79be667e..." />
+          </div>
+          <div>
+            <label>Choose y parity</label>
+            <select id="parity">
+              <option value="even">Even y</option>
+              <option value="odd">Odd y</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="btnRow">
+          <button class="primary" id="setP">Set P from x</button>
+          <button id="clearP" class="danger">Clear P (∞)</button>
+        </div>
+
+        <div class="hr"></div>
+
+        <div class="row">
+          <div>
+            <label>Set Q (for addition)</label>
+            <input id="qIn" placeholder="Enter Q as x,y  (toy: 47,71)  (real: hex,hex)" />
+            <div class="small">Tip: you can also paste a toy point like <b>47,71</b>.</div>
+          </div>
+          <div>
+            <label>Or set Q from x</label>
+            <input id="qxIn" placeholder="Q.x (optional)" />
+            <div class="small">Uses the same “find y from x” routine.</div>
+          </div>
+        </div>
+
+        <div class="btnRow">
+          <button id="setQ">Set Q</button>
+          <button id="setQx">Set Q from x</button>
+          <button id="clearQ" class="danger">Clear Q</button>
+        </div>
+
+        <div class="hr"></div>
+
+        <div class="btnRow">
+          <button class="primary" id="dbl">Double: P = 2P</button>
+          <button class="primary" id="add">Add: P = P + Q</button>
+        </div>
+
+        <label>Scalar k (hex)</label>
+        <input id="kHex" value="1d" />
+
+        <div class="btnRow">
+          <button id="mul" class="primary">Multiply: P = k·P (show steps)</button>
+          <button id="randK">Random k</button>
+          <button id="reset" class="danger">Reset</button>
+        </div>
+
+        <label>Status</label>
+        <div class="status" id="status">Ready.</div>
+
+        <label>Operation log (explains slope + formulas)</label>
+        <div class="monoOut" id="log"></div>
+      </div>
+
+      <!-- RIGHT: Canvas + Current values + Explanation -->
+      <div class="card">
+        <h2>State</h2>
+
+        <canvas id="cv" width="900" height="520"></canvas>
+        <div class="small">Canvas only draws in Toy mode (real mode numbers are too large to plot meaningfully).</div>
+
+        <label>Current points</label>
+        <div class="monoOut" id="state"></div>
+
+        <div class="hr"></div>
+
+        <h2>How this maps to real Bitcoin ECDSA (high level)</h2>
+        <div class="hint">
+          <b>Same exact formulas</b> as you’re seeing above — but with:
+          <br/>• Field prime <span class="pill">p</span> = secp256k1 prime (a 256-bit number)
+          <br/>• Curve <span class="pill">y² = x³ + 7 (mod p)</span> (same as toy, just huge)
+          <br/>• Private key <span class="pill">d</span> is a scalar mod <span class="pill">n</span> (curve order)
+          <br/>• Public key <span class="pill">Q = d·G</span> (scalar multiplication via double-and-add)
+          <br/><br/>
+          Signing (ECDSA) uses a fresh nonce <span class="pill">k</span>:
+          <br/>1) Compute <span class="pill">R = k·G</span>, take <span class="pill">r = R.x mod n</span>
+          <br/>2) Compute <span class="pill">s = k⁻¹ (z + r·d) mod n</span>
+          <br/>Verify checks an equation using <span class="pill">G</span> and your public key <span class="pill">Q</span>.
+          <br/><br/>
+          What you’re practicing here is the core “engine”: <b>mod arithmetic + point add/double + scalar multiplication</b>.
+        </div>
+      </div>
+    </div>
+  </div>
+
+<script>
+  // =========================
+  // Curve parameters
+  // =========================
+  // Toy: p user-chosen, a=0, b=7
+  // Real: secp256k1 (Bitcoin): y^2 = x^3 + 7 mod p
+  const SECP = {
+    // Field prime p
+    p: BigInt("0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC2F"),
+    // Curve order n
+    n: BigInt("0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141"),
+    // Generator G
+    Gx: BigInt("0x79BE667EF9DCBBAC55A06295CE870B07029BFCDB2DCE28D959F2815B16F81798"),
+    Gy: BigInt("0x483ADA7726A3C4655DA4FBFC0E1108A8FD17B448A68554199C47D08FFB10D4B8"),
+    a: 0n,
+    b: 7n
+  };
+
+  // =========================
+  // UI helpers
+  // =========================
+  const $ = (id) => document.getElementById(id);
+  const modeEl = $("mode");
+  const fmtEl  = $("fmt");
+  const toyParamsEl = $("toyParams");
+  const toyPEl = $("toyP");
+
+  const xInEl = $("xIn");
+  const parityEl = $("parity");
+
+  const qInEl = $("qIn");
+  const qxInEl = $("qxIn");
+
+  const setPEl = $("setP");
+  const clearPEl = $("clearP");
+  const setQEl = $("setQ");
+  const setQxEl = $("setQx");
+  const clearQEl = $("clearQ");
+
+  const dblEl = $("dbl");
+  const addEl = $("add");
+
+  const kHexEl = $("kHex");
+  const mulEl = $("mul");
+  const randKEl = $("randK");
+  const resetEl = $("reset");
+
+  const statusEl = $("status");
+  const logEl = $("log");
+  const stateEl = $("state");
+
+  const cv = $("cv");
+  const ctx = cv.getContext("2d");
+
+  function setStatus(msg, kind="") {
+    statusEl.textContent = msg;
+    statusEl.className = "status" + (kind ? " " + kind : "");
+  }
+  function log(msg="") {
+    logEl.textContent += msg + "\n";
+    logEl.scrollTop = logEl.scrollHeight;
+  }
+  function clearLog() { logEl.textContent = ""; }
+
+  // =========================
+  // BigInt modular arithmetic
+  // =========================
+  function mod(a, p) {
+    const r = a % p;
+    return r >= 0n ? r : r + p;
+  }
+
+  function modInv(a, p) {
+    // Extended Euclid
+    let t = 0n, newT = 1n;
+    let r = p, newR = mod(a, p);
+    while (newR !== 0n) {
+      const q = r / newR;
+      [t, newT] = [newT, t - q * newT];
+      [r, newR] = [newR, r - q * newR];
+    }
+    if (r !== 1n) throw new Error("No inverse exists (division by 0 mod p)");
+    return mod(t, p);
+  }
+
+  function modPow(base, exp, p) {
+    let b = mod(base, p);
+    let e = exp;
+    let out = 1n;
+    while (e > 0n) {
+      if (e & 1n) out = mod(out * b, p);
+      b = mod(b * b, p);
+      e >>= 1n;
+    }
+    return out;
+  }
+
+  // =========================
+  // Parsing + formatting
+  // =========================
+  function parseBigIntLoose(s, { allowHex=true } = {}) {
+    const t = (s || "").trim();
+    if (!t) throw new Error("Empty value");
+    if (allowHex && /^0x/i.test(t)) return BigInt(t);
+    if (allowHex && /^[0-9a-f]+$/i.test(t) && t.length > 12) return BigInt("0x" + t); // convenient for big x in secp
+    if (/^-?\d+$/.test(t)) return BigInt(t);
+    if (allowHex && /^[0-9a-f]+$/i.test(t)) return BigInt("0x" + t);
+    throw new Error("Could not parse number (use decimal, or hex like 0x..., or raw hex)");
+  }
+
+  function toFmt(n, p) {
+    const mode = fmtEl.value;
+    if (mode === "hex") return "0x" + mod(n, p).toString(16);
+    return mod(n, p).toString(10);
+  }
+
+  function fmtPoint(P, p) {
+    if (!P || P.inf) return "∞ (point at infinity)";
+    const x = toFmt(P.x, p);
+    const y = toFmt(P.y, p);
+    return `(${x}, ${y})`;
+  }
+
+  // =========================
+  // Curve + points
+  // =========================
+  function getParams() {
+    if (modeEl.value === "toy") {
+      const p = BigInt((toyPEl.value || "223").trim());
+      return { p, a: 0n, b: 7n, name: `Toy (p=${p})` };
+    }
+    return { p: SECP.p, a: SECP.a, b: SECP.b, n: SECP.n, name: "secp256k1 (Bitcoin)" };
+  }
+
+  function isOnCurve(P, {p,a,b}) {
+    if (!P || P.inf) return true;
+    const x = mod(P.x, p);
+    const y = mod(P.y, p);
+    const left = mod(y*y, p);
+    const right = mod(x*x*x + a*x + b, p);
+    return left === right;
+  }
+
+  // Compute y from x: find sqrt( x^3 + 7 ) mod p
+  function yFromX(x, params, parity /*"even"|"odd"*/) {
+    const { p, a, b } = params;
+    const xx = mod(x, p);
+    const rhs = mod(xx*xx*xx + a*xx + b, p);
+
+    let y = null;
+
+    if (modeEl.value === "toy") {
+      // brute force for small p
+      for (let yy = 0n; yy < p; yy++) {
+        if (mod(yy*yy, p) === rhs) { y = yy; break; }
+      }
+      if (y === null) throw new Error("No y exists for that x on this toy curve.");
+    } else {
+      // secp256k1 has p % 4 == 3, so sqrt(a) = a^((p+1)/4) mod p
+      // Verify after exponentiation.
+      const exp = (p + 1n) / 4n;
+      const cand = modPow(rhs, exp, p);
+      if (mod(cand*cand, p) !== rhs) throw new Error("No y exists for that x on secp256k1.");
+      y = cand;
+    }
+
+    // choose parity: if y parity doesn't match, flip to p - y
+    const wantOdd = (parity === "odd");
+    const isOdd = (y & 1n) === 1n;
+    if (wantOdd !== isOdd) y = mod(p - y, p);
+
+    return {
+      rhs, y,
+      steps: {
+        rhsExpr: `rhs = x^3 + 7 (mod p)`,
+        rhsVal: rhs
+      }
+    };
+  }
+
+  // Point addition / doubling with full slope steps
+  function addPoints(P, Q, params) {
+    const { p, a } = params;
+    if (!P || P.inf) return { R: Q, steps: { case: "P is infinity" } };
+    if (!Q || Q.inf) return { R: P, steps: { case: "Q is infinity" } };
+
+    const x1 = mod(P.x, p), y1 = mod(P.y, p);
+    const x2 = mod(Q.x, p), y2 = mod(Q.y, p);
+
+    // P + (-P) = O
+    if (x1 === x2 && mod(y1 + y2, p) === 0n) {
+      return { R: { inf:true }, steps: { case: "Vertical line: x1=x2 and y1=-y2 => infinity" } };
+    }
+
+    let num, den, invDen, s, op;
+
+    if (x1 === x2 && y1 === y2) {
+      op = "double";
+      // s = (3x1^2 + a) / (2y1)
+      num = mod(3n * x1 * x1 + a, p);
+      den = mod(2n * y1, p);
+      invDen = modInv(den, p);
+      s = mod(num * invDen, p);
+    } else {
+      op = "add";
+      // s = (y2 - y1) / (x2 - x1)
+      num = mod(y2 - y1, p);
+      den = mod(x2 - x1, p);
+      invDen = modInv(den, p);
+      s = mod(num * invDen, p);
+    }
+
+    const x3 = mod(s*s - x1 - x2, p);
+    const y3 = mod(s*(x1 - x3) - y1, p);
+
+    return {
+      R: { x: x3, y: y3, inf:false },
+      steps: { op, x1, y1, x2, y2, num, den, invDen, s, x3, y3 }
+    };
+  }
+
+  function doublePoint(P, params) {
+    return addPoints(P, P, params);
+  }
+
+  // Double-and-add scalar multiply with step log (MSB -> LSB)
+  function mulPoint(k, P, params) {
+    const bits = k.toString(2).split("").map(ch => ch === "1" ? 1 : 0);
+    let R = { inf:true };
+
+    const lines = [];
+    lines.push(`Scalar multiplication: k·P using double-and-add (MSB → LSB)`);
+    lines.push(`k (bin) = ${bits.join("")}`);
+    lines.push(`Start: R = ∞`);
+
+    for (let i = 0; i < bits.length; i++) {
+      const b = bits[i];
+      // R = 2R
+      const d = doublePoint(R, params);
+      lines.push(`\n[bit ${i}] ${b} : R = 2R`);
+      lines.push(formatSlopeBlock(d.steps, params, "doubling R"));
+      R = d.R;
+
+      if (b === 1) {
+        const a1 = addPoints(R, P, params);
+        lines.push(`        R = R + P`);
+        lines.push(formatSlopeBlock(a1.steps, params, "adding P"));
+        R = a1.R;
+      }
+      lines.push(`        R now = ${fmtPoint(R, params.p)}`);
+    }
+
+    return { R, logLines: lines };
+  }
+
+  function formatSlopeBlock(steps, params, label) {
+    const { p } = params;
+    if (!steps || steps.case) return `        (${label}) ${steps.case}`;
+    const op = steps.op;
+    const x1 = steps.x1, y1 = steps.y1, x2 = steps.x2, y2 = steps.y2;
+    const num = steps.num, den = steps.den, invDen = steps.invDen, s = steps.s;
+    const x3 = steps.x3, y3 = steps.y3;
+
+    const F = (v) => (fmtEl.value === "hex" ? "0x"+v.toString(16) : v.toString(10));
+
+    return [
+      `        (${label}) op=${op}`,
+      `        x1=${F(x1)}  y1=${F(y1)}`,
+      `        x2=${F(x2)}  y2=${F(y2)}`,
+      `        num = ${F(num)}`,
+      `        den = ${F(den)}`,
+      `        inv(den) = den^-1 mod p = ${F(invDen)}`,
+      `        slope s = num * inv(den) mod p = ${F(s)}`,
+      `        x3 = s^2 - x1 - x2 mod p = ${F(x3)}`,
+      `        y3 = s*(x1 - x3) - y1 mod p = ${F(y3)}`
+    ].join("\n");
+  }
+
+  // =========================
+  // App state
+  // =========================
+  let P = { inf:true };
+  let Q = { inf:true };
+
+  // =========================
+  // Toy canvas rendering
+  // =========================
+  function clearCanvas() {
+    ctx.clearRect(0,0,cv.width, cv.height);
+    ctx.fillStyle = "rgba(0,0,0,.18)";
+    ctx.fillRect(0,0,cv.width, cv.height);
+  }
+
+  function drawToyScene() {
+    clearCanvas();
+    if (modeEl.value !== "toy") {
+      ctx.fillStyle = "rgba(255,255,255,.10)";
+      ctx.font = "16px ui-monospace, monospace";
+      ctx.fillText("Real secp256k1 mode", 40, 70);
+      ctx.fillStyle = "rgba(255,255,255,.70)";
+      ctx.font = "13px ui-monospace, monospace";
+      ctx.fillText("Plotting isn't useful for 256-bit field elements.", 40, 100);
+      ctx.fillText("Use the State + Operation Log panels.", 40, 125);
+      return;
+    }
+
+    const params = getParams();
+    const p = params.p;
+
+    // grid mapping
+    const pad = 40;
+    const W = cv.width - pad*2;
+    const H = cv.height - pad*2;
+
+    // frame
+    ctx.strokeStyle = "rgba(255,255,255,.14)";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(pad, pad, W, H);
+
+    // minor grid lines
+    const step = Math.max(1, Math.floor(Number(p) / 14));
+    ctx.strokeStyle = "rgba(255,255,255,.06)";
+    for (let i=0; i<=Number(p); i+=step) {
+      const x = pad + (i/(Number(p)-1))*W;
+      const y = pad + (i/(Number(p)-1))*H;
+      ctx.beginPath(); ctx.moveTo(x, pad); ctx.lineTo(x, pad+H); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(pad, y); ctx.lineTo(pad+W, y); ctx.stroke();
+    }
+
+    ctx.fillStyle = "rgba(255,255,255,.55)";
+    ctx.font = "12px ui-monospace, monospace";
+    ctx.fillText(`Toy field F_${p.toString()}  (y^2 = x^3 + 7)`, pad, 22);
+
+    // draw all curve points (brute force)
+    const points = [];
+    for (let x=0n; x<p; x++) {
+      const rhs = mod(x*x*x + 7n, p);
+      for (let y=0n; y<p; y++) {
+        if (mod(y*y, p) === rhs) points.push({x,y});
+      }
+    }
+    ctx.fillStyle = "rgba(255,255,255,.18)";
+    for (const pt of points) {
+      const {xx,yy} = toyToCanvas(pt.x, pt.y, p, pad, W, H);
+      ctx.beginPath(); ctx.arc(xx, yy, 2.0, 0, Math.PI*2); ctx.fill();
+    }
+
+    // highlight P and Q
+    drawPointHighlight(P, p, pad, W, H, "P", "rgba(242,166,90,.95)");
+    drawPointHighlight(Q, p, pad, W, H, "Q", "rgba(143,240,164,.95)");
+  }
+
+  function toyToCanvas(x, y, p, pad, W, H) {
+    const xx = pad + (Number(x) / (Number(p)-1)) * W;
+    const yy = pad + (1 - (Number(y) / (Number(p)-1))) * H;
+    return {xx,yy};
+  }
+
+  function drawPointHighlight(Pt, p, pad, W, H, label, color) {
+    if (!Pt || Pt.inf) return;
+    const x = mod(Pt.x, p), y = mod(Pt.y, p);
+    const {xx,yy} = toyToCanvas(x,y,p,pad,W,H);
+    ctx.fillStyle = color;
+    ctx.beginPath(); ctx.arc(xx, yy, 6.0, 0, Math.PI*2); ctx.fill();
+    ctx.fillStyle = "rgba(255,255,255,.85)";
+    ctx.font = "12px ui-monospace, monospace";
+    ctx.fillText(label, xx + 10, yy - 10);
+  }
+
+  // =========================
+  // Update state panel
+  // =========================
+  function updateState() {
+    const params = getParams();
+    const p = params.p;
+
+    const header = `Mode: ${params.name}\nCurve: y^2 = x^3 + 7 (mod p)\n`;
+    const pLine = `p = ${fmtEl.value === "hex" ? "0x"+p.toString(16) : p.toString(10)}\n`;
+    const nLine = (modeEl.value === "real") ? `n = 0x${SECP.n.toString(16)}\nG = (0x${SECP.Gx.toString(16)}, 0x${SECP.Gy.toString(16)})\n` : "";
+    const pStr = `P = ${fmtPoint(P, p)}\n`;
+    const qStr = `Q = ${fmtPoint(Q, p)}\n`;
+    const okP = isOnCurve(P, params) ? "yes" : "NO";
+    const okQ = isOnCurve(Q, params) ? "yes" : "NO";
+
+    stateEl.textContent =
+      header +
+      pLine +
+      nLine +
+      pStr + `P on curve? ${okP}\n\n` +
+      qStr + `Q on curve? ${okQ}\n`;
+  }
+
+  // =========================
+  // Actions
+  // =========================
+  function setPFromX() {
+    try {
+      const params = getParams();
+      const x = parseBigIntLoose(xInEl.value, { allowHex:true });
+      const parity = parityEl.value;
+      const { rhs, y } = yFromX(x, params, parity);
+
+      const p = params.p;
+      P = { x: mod(x, p), y: mod(y, p), inf:false };
+
+      clearLog();
+      log(`Set P from x`);
+      log(`x = ${toFmt(P.x, p)}`);
+      log(`rhs = x^3 + 7 (mod p) = ${toFmt(rhs, p)}`);
+      log(`Find y such that y^2 = rhs (mod p)`);
+      log(`Chosen y (${parity}): ${toFmt(P.y, p)}`);
+      log(`P = ${fmtPoint(P, p)}`);
+      if (!isOnCurve(P, params)) throw new Error("Internal error: computed P is not on curve");
+
+      updateState();
+      drawToyScene();
+      setStatus("P set.", "ok");
+    } catch (e) {
+      setStatus("Set P error:\n" + (e?.message || String(e)), "err");
+    }
+  }
+
+  function clearP() {
+    P = { inf:true };
+    updateState();
+    drawToyScene();
+    setStatus("P cleared to infinity.", "ok");
+  }
+
+  function setQ() {
+    try {
+      const params = getParams();
+      const p = params.p;
+
+      const raw = (qInEl.value || "").trim();
+      if (!raw) throw new Error("Enter Q as x,y");
+
+      const parts = raw.split(",").map(s => s.trim()).filter(Boolean);
+      if (parts.length !== 2) throw new Error("Q must be in form: x,y");
+      const x = parseBigIntLoose(parts[0], { allowHex:true });
+      const y = parseBigIntLoose(parts[1], { allowHex:true });
+
+      Q = { x: mod(x, p), y: mod(y, p), inf:false };
+      if (!isOnCurve(Q, params)) throw new Error("That Q is not on the curve.");
+
+      clearLog();
+      log(`Set Q`);
+      log(`Q = ${fmtPoint(Q, p)}`);
+
+      updateState();
+      drawToyScene();
+      setStatus("Q set.", "ok");
+    } catch (e) {
+      setStatus("Set Q error:\n" + (e?.message || String(e)), "err");
+    }
+  }
+
+  function setQFromX() {
+    try {
+      const params = getParams();
+      const x = parseBigIntLoose(qxInEl.value, { allowHex:true });
+      const parity = parityEl.value;
+      const { rhs, y } = yFromX(x, params, parity);
+
+      const p = params.p;
+      Q = { x: mod(x, p), y: mod(y, p), inf:false };
+
+      clearLog();
+      log(`Set Q from x`);
+      log(`x = ${toFmt(Q.x, p)}`);
+      log(`rhs = x^3 + 7 (mod p) = ${toFmt(rhs, p)}`);
+      log(`Chosen y (${parity}): ${toFmt(Q.y, p)}`);
+      log(`Q = ${fmtPoint(Q, p)}`);
+
+      updateState();
+      drawToyScene();
+      setStatus("Q set from x.", "ok");
+    } catch (e) {
+      setStatus("Set Q-from-x error:\n" + (e?.message || String(e)), "err");
+    }
+  }
+
+  function clearQ() {
+    Q = { inf:true };
+    updateState();
+    drawToyScene();
+    setStatus("Q cleared.", "ok");
+  }
+
+  function doDouble() {
+    try {
+      const params = getParams();
+      if (!isOnCurve(P, params)) throw new Error("P is not on the curve.");
+      const { R, steps } = doublePoint(P, params);
+
+      clearLog();
+      log(`Point doubling: P = 2P`);
+      log(`Before: P = ${fmtPoint(P, params.p)}`);
+      log(formatSlopeBlock(steps, params, "compute slope + result"));
+      log(`After:  P = ${fmtPoint(R, params.p)}`);
+
+      P = R;
+      updateState();
+      drawToyScene();
+      setStatus("Doubled P.", "ok");
+    } catch (e) {
+      setStatus("Doubling error:\n" + (e?.message || String(e)), "err");
+    }
+  }
+
+  function doAdd() {
+    try {
+      const params = getParams();
+      if (!isOnCurve(P, params)) throw new Error("P is not on the curve.");
+      if (!isOnCurve(Q, params)) throw new Error("Q is not on the curve.");
+      const { R, steps } = addPoints(P, Q, params);
+
+      clearLog();
+      log(`Point addition: P = P + Q`);
+      log(`Before: P = ${fmtPoint(P, params.p)}`);
+      log(`        Q = ${fmtPoint(Q, params.p)}`);
+      log(formatSlopeBlock(steps, params, "compute slope + result"));
+      log(`After:  P = ${fmtPoint(R, params.p)}`);
+
+      P = R;
+      updateState();
+      drawToyScene();
+      setStatus("Added Q into P.", "ok");
+    } catch (e) {
+      setStatus("Addition error:\n" + (e?.message || String(e)), "err");
+    }
+  }
+
+  function randK() {
+    try {
+      const params = getParams();
+      const max = (modeEl.value === "real") ? SECP.n : 500n;
+      let k = 1n;
+      while (k === 0n) k = BigInt(Math.floor(Math.random() * Number(max - 1n))) + 1n;
+      kHexEl.value = k.toString(16);
+      setStatus("Random k set.", "ok");
+    } catch (e) {
+      setStatus("Random k error:\n" + (e?.message || String(e)), "err");
+    }
+  }
+
+  function doMul() {
+    try {
+      const params = getParams();
+      if (!isOnCurve(P, params)) throw new Error("P is not on the curve.");
+      if (P.inf) throw new Error("P is infinity. Set P first.");
+
+      const k = parseBigIntLoose(kHexEl.value, { allowHex:true });
+      if (k <= 0n) throw new Error("k must be > 0");
+
+      // In real Bitcoin, scalar operations are modulo n.
+      const kk = (modeEl.value === "real") ? (k % SECP.n) : k;
+      if (modeEl.value === "real" && kk === 0n) throw new Error("k mod n became 0; choose another k.");
+
+      const { R, logLines } = mulPoint(kk, P, params);
+
+      clearLog();
+      logLines.forEach(line => log(line));
+      log(`\nResult: P = k·P = ${fmtPoint(R, params.p)}`);
+
+      P = R;
+      updateState();
+      drawToyScene();
+      setStatus("Multiplied P by k (see log for every slope).", "ok");
+    } catch (e) {
+      setStatus("Multiplication error:\n" + (e?.message || String(e)), "err");
+    }
+  }
+
+  function resetAll() {
+    P = { inf:true };
+    Q = { inf:true };
+    clearLog();
+    updateState();
+    drawToyScene();
+    setStatus("Reset.", "ok");
+  }
+
+  // =========================
+  // Wiring
+  // =========================
+  function onModeChange() {
+    toyParamsEl.style.display = (modeEl.value === "toy") ? "block" : "none";
+    // helpful default x
+    if (modeEl.value === "toy") {
+      xInEl.value = "47";
+      setStatus("Toy mode: enter x (decimal), Set P, then Double/Add/Multiply.", "ok");
+    } else {
+      // default to secp256k1 generator x
+      xInEl.value = SECP.Gx.toString(16);
+      fmtEl.value = "hex";
+      setStatus("Real mode: enter x as hex, choose parity, Set P. (Try x=Gx).", "ok");
+    }
+    resetAll();
+  }
+
+  modeEl.addEventListener("change", onModeChange);
+  fmtEl.addEventListener("change", () => { updateState(); });
+
+  setPEl.addEventListener("click", (e)=>{ e.preventDefault(); setPFromX(); });
+  clearPEl.addEventListener("click", (e)=>{ e.preventDefault(); clearP(); });
+
+  setQEl.addEventListener("click", (e)=>{ e.preventDefault(); setQ(); });
+  setQxEl.addEventListener("click", (e)=>{ e.preventDefault(); setQFromX(); });
+  clearQEl.addEventListener("click", (e)=>{ e.preventDefault(); clearQ(); });
+
+  dblEl.addEventListener("click", (e)=>{ e.preventDefault(); doDouble(); });
+  addEl.addEventListener("click", (e)=>{ e.preventDefault(); doAdd(); });
+
+  mulEl.addEventListener("click", (e)=>{ e.preventDefault(); doMul(); });
+  randKEl.addEventListener("click", (e)=>{ e.preventDefault(); randK(); });
+  resetEl.addEventListener("click", (e)=>{ e.preventDefault(); resetAll(); });
+
+  // init
+  onModeChange();
+  updateState();
+  drawToyScene();
+</script>
+</body>
+</html>
